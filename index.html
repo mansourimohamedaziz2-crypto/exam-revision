@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Révisions Aziz</title>
+<style>
+  :root{--bg:#f4f5f7;--card:#fff;--text:#18202a;--muted:#667085;--line:#dde1e7;--accent:#d97706}
+  @media (prefers-color-scheme:dark){:root{--bg:#10141a;--card:#1a2029;--text:#e8ecf2;--muted:#98a2b3;--line:#2c3440;--accent:#f59e0b}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+  main{max-width:720px;margin:auto;padding:16px}
+  h1{margin:8px 0 4px}h2{font-size:17px;margin:24px 0 8px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+  .row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+  .muted{color:var(--muted);font-size:13px}
+  .bar{height:8px;background:var(--line);border-radius:8px;overflow:hidden;margin:8px 0 4px}
+  .bar div{height:100%;background:var(--accent)}
+  select,input,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px;width:100%;margin-bottom:8px}
+  button{cursor:pointer}
+  .primary{background:var(--accent);color:#111;border:0;font-weight:600}
+  .small{width:auto;padding:2px 10px;margin:0}
+  .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;margin-top:8px}
+  .cal span{padding:6px 0;border-radius:8px;border:1px solid transparent}
+  .cal .exam{background:var(--accent);color:#111;font-weight:700}
+  .cal .today{border:2px solid var(--text);font-weight:700}
+  .cal .past{opacity:.4}
+</style>
+</head>
+<body>
+<main>
+  <h1>Révisions</h1>
+  <div id="summary" class="card"></div>
+
+  <h2>Calendrier</h2>
+  <div id="calendar"></div>
+  <div id="dayinfo" class="muted">Touche un jour orange pour voir les examens.</div>
+
+  <h2>Qu'est-ce que tu as fait ?</h2>
+  <form id="form" class="card">
+    <select id="subject" aria-label="Matière"></select>
+    <select id="type" aria-label="Type">
+      <option value="cours">Révision du cours (+15, max 30)</option>
+      <option value="td">TD (+15, max 40)</option>
+      <option value="exam">Ancien examen (+15, max 30)</option>
+    </select>
+    <input id="note" placeholder="Note (ex: TD PV, exercice 5)">
+    <button class="primary">Ajouter</button>
+  </form>
+
+  <h2>Matières</h2>
+  <div id="subjects"></div>
+
+  <h2>Historique</h2>
+  <div id="history"></div>
+
+  <button id="export">Sauvegarder (télécharger)</button>
+  <label class="muted">Restaurer une sauvegarde <input type="file" id="import" accept=".json"></label>
+</main>
+<script>
+// [id, nom, date et heure de l'examen]
+const SUBJECTS = [
+  ["enr","Énergie renouvelable","2027-01-07T08:00"],
+  ["hyd","Système hydraulique","2027-01-07T14:00"],
+  ["mat","MATLAB","2027-01-08T08:00"],
+  ["conv","Convertisseurs","2027-01-08T14:00"],
+  ["pac","Pile à combustible","2027-01-09T08:00"],
+  ["cmd","Commande analogique","2027-01-11T08:00"],
+  ["eol","Énergie éolienne","2027-01-11T14:00"],
+  ["stat","Probabilités et statistiques","2027-01-12T08:00"],
+  ["thermo","Thermodynamique","2027-01-12T14:00"],
+  ["capt","Capteurs","2027-01-13T08:00"],
+  ["semi","Semi-conducteurs","2027-01-14T08:00"],
+  ["arch","Conception d'architecture","2027-01-15T08:00"]
+];
+// Les samedis, mercredis, jeudis et vendredis à un seul examen : heure 08:00 supposée, à corriger si besoin.
+const RULES = {cours:{label:"Cours",max:30}, td:{label:"TD",max:40}, exam:{label:"Examen",max:30}};
+const STEP = 15, KEY = "revisions-aziz";
+
+// Point de départ (supprimable dans l'historique)
+const seed = [["enr","cours"],["enr","td"],["thermo","cours"],["thermo","td"],["arch","cours"],["pac","cours"]]
+  .map(([s,t]) => ({s,t,note:"Déjà fait avant",d:"2026-12-27"}));
+
+let logs = seed;
+try { const saved = JSON.parse(localStorage.getItem(KEY)); if (Array.isArray(saved)) logs = saved; } catch(e) {}
+
+const $ = id => document.getElementById(id);
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(logs)); } catch(e) { alert("Impossible de sauvegarder dans ce navigateur."); } };
+const progress = s => Object.entries(RULES).reduce((sum,[t,r]) =>
+  sum + Math.min(r.max, STEP * logs.filter(l => l.s === s && l.t === t).length), 0);
+
+function el(tag, text, cls){ const e = document.createElement(tag); if(text) e.textContent = text; if(cls) e.className = cls; return e; }
+function row(a, b){ const r = el("div","","row"); r.append(a,b); return r; }
+function bar(p){ const b = el("div","","bar"), f = el("div"); f.style.width = p+"%"; b.append(f); return b; }
+
+const iso = d => d.toLocaleDateString("en-CA"); // AAAA-MM-JJ, heure locale
+
+function renderCalendar(){
+  const today = iso(new Date());
+  $("calendar").replaceChildren(...[[2026,11],[2027,0]].map(([y,m]) => {
+    const card = el("div","","card"), grid = el("div","","cal");
+    card.append(el("strong", new Date(y,m,1).toLocaleDateString("fr-FR",{month:"long",year:"numeric"})), grid);
+    ["L","M","M","J","V","S","D"].forEach(d => grid.append(el("span",d,"muted")));
+    for(let i = (new Date(y,m,1).getDay()+6)%7; i > 0; i--) grid.append(el("span"));
+    for(let n = 1; n <= new Date(y,m+1,0).getDate(); n++){
+      const key = iso(new Date(y,m,n)), exams = SUBJECTS.filter(x => x[2].startsWith(key));
+      const cell = el("span", String(n), [exams.length && "exam", key === today && "today", key < today && "past"].filter(Boolean).join(" "));
+      if(exams.length){
+        const text = exams.map(x => `${x[2].slice(11)} ${x[1]}`).join(" · ");
+        cell.title = text; cell.onclick = () => $("dayinfo").textContent = `${n}/${m+1} : ${text}`;
+      }
+      grid.append(cell);
+    }
+    return card;
+  }));
+}
+
+function render(){
+  const now = new Date();
+  const days = d => Math.round((new Date(d.slice(0,10)) - new Date(now.toLocaleDateString("en-CA"))) / 864e5);
+
+  const avg = Math.round(SUBJECTS.reduce((a,[id]) => a + progress(id), 0) / SUBJECTS.length);
+  const next = SUBJECTS.find(([,,d]) => new Date(d) > now);
+  $("summary").replaceChildren(
+    row(el("strong","Progrès total"), el("strong",avg+"%")), bar(avg),
+    el("div", !next ? "Examens terminés." : days(next[2]) === 0 ? `Aujourd'hui : ${next[1]} à ${next[2].slice(11)}`
+      : `Prochain examen : ${next[1]}. ${days(next[2])-1} jour(s) complet(s) de révision, sans compter aujourd'hui.`, "muted"));
+  renderCalendar();
+
+  $("subjects").replaceChildren(...SUBJECTS.map(([id,name,d]) => {
+    const c = el("div","","card"), p = progress(id);
+    const date = new Date(d).toLocaleString("fr-FR",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+    const detail = Object.entries(RULES).map(([t,r]) =>
+      `${r.label} ${Math.min(r.max, STEP*logs.filter(l=>l.s===id&&l.t===t).length)}/${r.max}`).join(" · ");
+    c.append(row(el("strong",name), el("strong",p+"%")), bar(p), el("div",date,"muted"), el("div",detail,"muted"));
+    return c;
+  }));
+
+  $("history").replaceChildren(...logs.map((l,i) => {
+    const del = el("button","✕","small");
+    del.setAttribute("aria-label","Supprimer");
+    del.onclick = () => { logs.splice(i,1); save(); render(); };
+    const name = SUBJECTS.find(x => x[0] === l.s)?.[1] ?? l.s;
+    const c = el("div","","card");
+    c.append(row(el("span",`${l.d} · ${name} · ${RULES[l.t]?.label ?? l.t}${l.note ? " · "+l.note : ""}`), del));
+    return c;
+  }).reverse());
+}
+
+$("subject").append(...SUBJECTS.map(([id,name]) => new Option(name,id)));
+$("form").onsubmit = e => {
+  e.preventDefault();
+  logs.push({s:$("subject").value, t:$("type").value, note:$("note").value.trim(), d:new Date().toLocaleDateString("en-CA")});
+  $("note").value = ""; save(); render();
+};
+$("export").onclick = () => {
+  const a = el("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(logs)],{type:"application/json"}));
+  a.download = "revisions.json"; a.click();
+};
+$("import").onchange = async e => {
+  try {
+    const data = JSON.parse(await e.target.files[0].text());
+    if (!Array.isArray(data)) throw 0;
+    logs = data; save(); render();
+  } catch(err) { alert("Fichier invalide."); }
+};
+render();
+// Met à jour la date si la page reste ouverte ou quand on y revient
+setInterval(render, 60000);
+document.addEventListener("visibilitychange", () => { if(!document.hidden) render(); });
+</script>
+</body>
+</html>
