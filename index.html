@@ -32,6 +32,9 @@
   <h1>Révisions</h1>
   <div id="summary" class="card"></div>
 
+  <button id="connect" type="button">Connecter Google Sheet</button>
+  <div id="status" class="muted">Pas connecté : sauvegarde sur cet appareil seulement.</div>
+
   <h2>Calendrier</h2>
   <div id="calendar"></div>
   <div id="dayinfo" class="muted">Touche un jour orange pour voir les examens.</div>
@@ -84,7 +87,42 @@ const seed = [["enr","cours"],["enr","td"],["thermo","cours"],["thermo","td"],["
 let logs = seed;
 try { const saved = JSON.parse(localStorage.getItem(KEY)); if (Array.isArray(saved)) logs = saved; } catch(e) {}
 
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+logs.forEach((l,i) => { if(!l.id) l.id = l.note === "Déjà fait avant" ? `seed-${l.s}-${l.t}` : newId() + i; });
+
 const $ = id => document.getElementById(id);
+
+// --- Google Sheet ---
+const read = (k, def) => { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch(e) { return def; } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch(e) {} };
+let cfg = read(KEY+"-cfg", null);
+let queue = read(KEY+"-queue", []); // changements pas encore envoyés
+let syncing = false;
+const push = op => { if(cfg){ queue.push(op); write(KEY+"-queue", queue); sync(); } };
+async function call(body){
+  const res = await fetch(cfg.url, {method:"POST", body: JSON.stringify({...body, key: cfg.key})});
+  const data = await res.json();
+  if(data.error) throw new Error(data.error);
+  return data.logs;
+}
+async function sync(){
+  if(!cfg || syncing) return;
+  syncing = true;
+  $("status").textContent = "Synchronisation...";
+  try {
+    let remote = await call({action:"init", logs});
+    while(queue.length){
+      remote = await call(queue[0]);
+      queue.shift(); write(KEY+"-queue", queue);
+    }
+    logs = remote; save(); render();
+    $("status").textContent = "Synchronisé avec Google Sheet ✓";
+  } catch(e) {
+    $("status").textContent = "Pas synchronisé (nouvel essai plus tard) : " + e.message;
+  }
+  syncing = false;
+  if(queue.length && $("status").textContent.includes("✓")) sync();
+}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(logs)); } catch(e) { alert("Impossible de sauvegarder dans ce navigateur."); } };
 const progress = s => Object.entries(RULES).reduce((sum,[t,r]) =>
   sum + Math.min(r.max, STEP * logs.filter(l => l.s === s && l.t === t).length), 0);
@@ -139,7 +177,7 @@ function render(){
   $("history").replaceChildren(...logs.map((l,i) => {
     const del = el("button","✕","small");
     del.setAttribute("aria-label","Supprimer");
-    del.onclick = () => { logs.splice(i,1); save(); render(); };
+    del.onclick = () => { logs.splice(i,1); save(); render(); push({action:"delete", id:l.id}); };
     const name = SUBJECTS.find(x => x[0] === l.s)?.[1] ?? l.s;
     const c = el("div","","card");
     c.append(row(el("span",`${l.d} · ${name} · ${RULES[l.t]?.label ?? l.t}${l.note ? " · "+l.note : ""}`), del));
@@ -150,8 +188,9 @@ function render(){
 $("subject").append(...SUBJECTS.map(([id,name]) => new Option(name,id)));
 $("form").onsubmit = e => {
   e.preventDefault();
-  logs.push({s:$("subject").value, t:$("type").value, note:$("note").value.trim(), d:new Date().toLocaleDateString("en-CA")});
-  $("note").value = ""; save(); render();
+  const log = {id:newId(), s:$("subject").value, t:$("type").value, note:$("note").value.trim(), d:new Date().toLocaleDateString("en-CA")};
+  logs.push(log);
+  $("note").value = ""; save(); render(); push({action:"add", log});
 };
 $("export").onclick = () => {
   const a = el("a");
@@ -162,13 +201,26 @@ $("import").onchange = async e => {
   try {
     const data = JSON.parse(await e.target.files[0].text());
     if (!Array.isArray(data)) throw 0;
+    data.forEach((l,i) => { if(!l.id) l.id = newId() + i; });
+    const old = logs;
     logs = data; save(); render();
+    old.filter(o => !data.some(l => l.id === o.id)).forEach(o => push({action:"delete", id:o.id}));
+    data.forEach(log => push({action:"add", log}));
   } catch(err) { alert("Fichier invalide."); }
 };
+$("connect").onclick = () => {
+  const url = prompt("Lien de l'application web (finit par /exec)", cfg?.url ?? "");
+  if(!url) return;
+  const key = prompt("Mot de passe (le SECRET du script)");
+  if(!key) return;
+  cfg = {url:url.trim(), key}; write(KEY+"-cfg", cfg); sync();
+};
 render();
+sync();
+window.addEventListener("online", sync);
 // Met à jour la date si la page reste ouverte ou quand on y revient
 setInterval(render, 60000);
-document.addEventListener("visibilitychange", () => { if(!document.hidden) render(); });
+document.addEventListener("visibilitychange", () => { if(!document.hidden){ render(); sync(); } });
 </script>
 </body>
 </html>
